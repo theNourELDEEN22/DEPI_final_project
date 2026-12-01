@@ -23,10 +23,20 @@ from offers.schema import Offer, OfferStatus, OfferType
 
 @dataclass(frozen=True)
 class GuardrailConfig:
-    # Placeholders until the Week 1 decisions meeting (E1); later from M1's config service (A4).
-    max_discount_percent: Decimal = Decimal("50")
+    # Standardized policy (D-04): 40% max discount, 10% min margin, 500 max cap; can load from ConfigService (A4).
+    max_discount_percent: Decimal = Decimal("40")
     min_margin_percent: Decimal = Decimal("10")
     max_quantity_cap: int = 500  # D5: largest quantity cap an offer may carry
+
+    @classmethod
+    def from_config_service(cls, config_service, branch_id: int = 0) -> "GuardrailConfig":
+        """Loads guardrail limits dynamically from Foundation's ConfigService (Task A4)."""
+        cfg = config_service.get_offer_guardrails(branch_id=branch_id)
+        return cls(
+            max_discount_percent=Decimal(str(cfg.max_discount_percent)),
+            min_margin_percent=Decimal(str(cfg.min_margin_percent)),
+            max_quantity_cap=int(getattr(cfg, "max_quantity_cap", 500)),
+        )
 
 
 @dataclass(frozen=True)
@@ -186,12 +196,21 @@ class ActiveOffers(Protocol):
 class InMemoryProductRules:
     expiry: dict[tuple[str, str], datetime] = field(default_factory=dict)
     restricted: set[tuple[str, str]] = field(default_factory=set)
+    stock: dict[tuple[str, str], int] = field(default_factory=dict)
+    incoming_restock: dict[tuple[str, str], int] = field(default_factory=dict)
 
     def earliest_expiry(self, branch_id: str, product_id: str) -> Optional[datetime]:
         return self.expiry.get((branch_id, product_id))
 
     def is_restricted(self, branch_id: str, product_id: str) -> bool:
         return (branch_id, product_id) in self.restricted
+
+    def available_stock(self, branch_id: str, product_id: str) -> Optional[int]:
+        if (branch_id, product_id) not in self.stock:
+            return None
+        return int(self.stock[(branch_id, product_id)]) + int(
+            self.incoming_restock.get((branch_id, product_id), 0)
+        )
 
 
 @dataclass
@@ -235,6 +254,14 @@ def check_extended_guardrails(
         # 3) restrictions: some products may not be promoted at all
         if rules.is_restricted(offer.branch_id, pid):
             reasons.append(f"product {pid} is restricted from promotions")
+        # 4) available stock (including incoming restock) vs quantity cap (Story 4 Scope & AC 3)
+        stock_reader = getattr(rules, "available_stock", None)
+        if callable(stock_reader) and offer.quantity_cap is not None:
+            avail = stock_reader(offer.branch_id, pid)
+            if avail is not None and offer.quantity_cap > avail:
+                reasons.append(
+                    f"product {pid}: quantity cap {offer.quantity_cap} exceeds available + incoming stock ({avail})"
+                )
 
     # 4) conflicts: another approved/active offer on the same product with overlapping dates
     for other in active.offers_in_branch(offer.branch_id):

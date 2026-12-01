@@ -1,6 +1,8 @@
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
+
+TWO_PLACES = Decimal("0.01")
 
 
 def calculate_gross_sales(
@@ -81,11 +83,14 @@ def calculate_atv(
     net_revenue: Decimal,
     transactions: int,
 ) -> Decimal | None:
-    """Calculate average transaction value."""
+    """Calculate average transaction value quantized to 0.01."""
     if transactions == 0:
         return None
 
-    return net_revenue / Decimal(transactions)
+    return (net_revenue / Decimal(transactions)).quantize(
+        TWO_PLACES, rounding=ROUND_HALF_UP
+    )
+
 
 def calculate_discounts(
     sales_lines: list[dict[str, Any]]
@@ -97,3 +102,23 @@ def calculate_discounts(
         ),
         Decimal("0.00"),
     )
+
+
+def calculate_refunds(
+    returns: list[dict[str, Any]],
+) -> Decimal:
+    """Calculate total refunded amount from returns in the period."""
+    return sum(
+        (Decimal(str(row["refund_amount"])) for row in returns),
+        Decimal("0.00"),
+    )
+
+
+def calculate_net_units(
+    sales_lines: list[dict[str, Any]],
+    returns: list[dict[str, Any]],
+) -> int:
+    """Calculate net units (units sold minus units returned)."""
+    sold = sum(int(row["quantity"]) for row in sales_lines)
+    returned = sum(int(row["quantity"]) for row in returns)
+    return sold - returned

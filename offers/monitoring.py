@@ -38,6 +38,7 @@ TWO_PLACES = Decimal("0.01")
 class MonitorConfig:
     # Placeholder until the Week 1 decisions meeting (E1).
     max_data_age_minutes: int = 30
+    stop_on_stockout: bool = True
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class PosStopClient(Protocol):
 class MonitorAction(str, Enum):
     CONTINUE = "continue"
     STOPPED_AT_CAP = "stopped_at_cap"
+    STOPPED_OUT_OF_STOCK = "stopped_out_of_stock"
     ENDED = "ended"
     DATA_UNAVAILABLE = "data_unavailable"
     STOP_UNCONFIRMED = "stop_unconfirmed"
@@ -184,7 +186,7 @@ def monitor_campaign(
     usable = current if (current is not None and not stale) else None
     snapshot = _snapshot(offer, usable) if usable else None
 
-    # Why to stop: the end date needs no figures, the cap needs fresh ones.
+    # Why to stop: the end date needs no figures; cap and stock-out need fresh ones.
     stop_status, stop_action, stop_reason = None, None, None
     if now >= offer.end_date:
         stop_status, stop_action, stop_reason = OfferStatus.ENDED, MonitorAction.ENDED, "end date reached"
@@ -192,6 +194,10 @@ def monitor_campaign(
         stop_status = OfferStatus.STOPPED
         stop_action = MonitorAction.STOPPED_AT_CAP
         stop_reason = f"redemptions {usable.redemptions} reached the approved cap {offer.quantity_cap}"
+    elif usable is not None and config.stop_on_stockout and usable.stock_on_hand <= 0:
+        stop_status = OfferStatus.STOPPED
+        stop_action = MonitorAction.STOPPED_OUT_OF_STOCK
+        stop_reason = "stock ran out (stock_on_hand <= 0)"
 
     if stop_action is None:
         if usable is None:

@@ -46,7 +46,9 @@ def test_f01_duplicate_h1_delivery_plans_one_offer():
             signals, inventory=inventory, settings=pilot.settings, as_of=pilot.as_of,
             forecast_ref_for=lambda b, p: forecasts.create_horizon(b, p, now).ref)
         outcomes += [plan_offer(graph, r)["outcome"] for r in requests]
-    assert outcomes == ["submitted", "skipped"]
+    # Delivery 1 submits near_expiry_overstock and skips low_demand_near_expiry (too close to expiry);
+    # Delivery 2 (duplicate replay) skips both -> still exactly 1 offer in repo!
+    assert outcomes == ["submitted", "skipped", "skipped", "skipped"]
     assert len(repo.all()) == 1
 
 

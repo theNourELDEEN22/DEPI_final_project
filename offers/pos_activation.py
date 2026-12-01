@@ -166,6 +166,23 @@ def activate_on_pos(
 
     def from_response(resp: PosResponse) -> Optional[ActivationResult]:
         if resp.outcome == PosOutcome.ACTIVE:
+            # Story 4 AC 6: Read back POS configuration if supported and halt on any mismatch
+            live_reader = getattr(pos, "live_offers", None)
+            if callable(live_reader):
+                live_map = live_reader() or {}
+                live_cfg = live_map.get(key)
+                compare_fields = ("offer_id", "version", "approval_hash", "branch_id", "type", "product_ids", "quantity_cap", "terms")
+                if live_cfg is None or any(live_cfg.get(f) != payload.get(f) for f in compare_fields):
+                    deactivator = getattr(pos, "deactivate", None)
+                    if callable(deactivator):
+                        try:
+                            deactivator(f"{key}:stop")
+                        except Exception:
+                            pass
+                    return finish(
+                        ActivationOutcome.REJECTED_BY_POS,
+                        reasons=["POS read-back mismatch: live POS configuration did not match approved offer; halted"],
+                    )
             return finish(ActivationOutcome.ACTIVATED, pos_ref=resp.pos_ref)
         if resp.outcome == PosOutcome.REJECTED:
             return finish(

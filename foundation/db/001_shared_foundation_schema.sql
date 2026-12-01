@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS public.sales_transactions (
     unit_price NUMERIC(12, 2) NOT NULL CHECK (unit_price >= 0),
     total_amount NUMERIC(12, 2) NOT NULL CHECK (total_amount >= 0),
     payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'card', 'wallet')),
-    offer_id BIGINT,
+    offer_id TEXT,
     discount_amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     FOREIGN KEY (branch_id, product_id) REFERENCES public.products(branch_id, product_id)
@@ -156,23 +156,29 @@ CREATE INDEX IF NOT EXISTS idx_returns_branch_date ON public.returns(branch_id, 
 -- 3. AGENT WORKFLOW, APPROVAL & AUDIT TABLES (Tasks A3, A4, A8, A10, A11, A12)
 -- ----------------------------------------------------------------------------
 
--- Offers Table with Versioning (Task A3 & Epic D D1)
+-- Offers Table with Multi-Row Versioning (Task A3, Epic D D1, Decision D-10)
 CREATE TABLE IF NOT EXISTS public.offers (
-    offer_id BIGSERIAL PRIMARY KEY,
+    offer_version_id BIGSERIAL PRIMARY KEY,
+    offer_id TEXT NOT NULL,
     branch_id BIGINT NOT NULL REFERENCES public.branches(branch_id),
     product_id BIGINT NOT NULL,
-    offer_type TEXT NOT NULL CHECK (offer_type IN ('DISCOUNT', 'BUY_2_GET_1', 'BUNDLE')),
-    version INTEGER NOT NULL DEFAULT 1,
-    status TEXT NOT NULL DEFAULT 'CANDIDATE' CHECK (status IN ('CANDIDATE', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'ACTIVE', 'EXPIRED', 'STOPPED')),
+    product_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    offer_type TEXT NOT NULL CHECK (UPPER(offer_type) IN ('DISCOUNT', 'BUY_2_GET_1', 'BUY2GET1', 'BUNDLE')),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (UPPER(status) IN ('DRAFT', 'CANDIDATE', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'CHANGES_REQUESTED', 'ACTIVE', 'EXPIRED', 'ENDED', 'STOPPED')),
     discount_pct NUMERIC(5, 2),
     promo_price NUMERIC(12, 2),
+    buy_qty INTEGER CHECK (buy_qty IS NULL OR buy_qty > 0),
+    get_qty INTEGER CHECK (get_qty IS NULL OR get_qty > 0),
     bundle_product_id BIGINT,
-    quantity_cap INTEGER NOT NULL CHECK (quantity_cap > 0),
+    bundle_items JSONB,
+    quantity_cap INTEGER CHECK (quantity_cap IS NULL OR quantity_cap > 0),
     start_at TIMESTAMPTZ NOT NULL,
     end_at TIMESTAMPTZ NOT NULL,
     evidence_ref TEXT,
     forecast_ref TEXT,
     version_hash TEXT NOT NULL,
+    approval_hash TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     FOREIGN KEY (branch_id, product_id) REFERENCES public.products(branch_id, product_id),
     UNIQUE (offer_id, version)
@@ -244,14 +250,25 @@ CREATE TABLE IF NOT EXISTS public.audit_log (
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Config Service Table (Task A4)
+-- Config Service Table with Versioning (Task A4 & Story 1 AC 5)
 CREATE TABLE IF NOT EXISTS public.config_settings (
     config_key TEXT NOT NULL,
     branch_id BIGINT NOT NULL DEFAULT 0, -- 0 = global default across all branches
     config_value JSONB NOT NULL,
+    config_version INTEGER NOT NULL DEFAULT 1 CHECK (config_version >= 1),
     updated_by TEXT NOT NULL DEFAULT 'system',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (config_key, branch_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.config_history (
+    history_id BIGSERIAL PRIMARY KEY,
+    config_key TEXT NOT NULL,
+    branch_id BIGINT NOT NULL,
+    config_version INTEGER NOT NULL,
+    config_value JSONB NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 INSERT INTO public.config_settings (config_key, branch_id, config_value)
@@ -278,7 +295,7 @@ VALUES
       }
     }'::jsonb),
     ('schedules', 0, '{"restock_cron": "0 0 * * *", "daily_report_cron": "0 1 * * *", "timezone": "Africa/Cairo"}'::jsonb),
-    ('offer_guardrails', 0, '{"max_discount_pct": 40.0, "min_margin_pct": 5.0}'::jsonb),
+    ('offer_guardrails', 0, '{"max_discount_pct": 40.0, "min_margin_pct": 5.0, "max_quantity_cap": 500}'::jsonb),
     ('authorized_recipients', 1, '{"restock_approver": "stock.maadi@supermarket.eg", "report_recipient": "manager.maadi@supermarket.eg"}'::jsonb),
     ('authorized_recipients', 2, '{"restock_approver": "stock.nasrcity@supermarket.eg", "report_recipient": "manager.nasrcity@supermarket.eg"}'::jsonb),
     ('authorized_recipients', 3, '{"restock_approver": "stock.october@supermarket.eg", "report_recipient": "manager.october@supermarket.eg"}'::jsonb)

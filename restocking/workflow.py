@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -29,8 +30,16 @@ def _load_inventory(state: RestockingState, repository: RestockRepository) -> di
     if not products:
         raise ValueError(f"No products were found for branch {state['branch_id']}.")
     offers = repository.load_active_offers(state["branch_id"], as_of)
+    open_orders_loader = getattr(repository, "load_open_orders", None)
+    # Only subtract pre-existing open orders outside the current run
+    open_orders = (
+        dict(open_orders_loader(state["branch_id"]))
+        if callable(open_orders_loader) and int(state.get("retry_count", 0)) == 0
+        else dict(state.get("open_orders") or {})
+    )
     return {"settings": settings, "products": products,
             "active_offers": sorted(offers),
+            "open_orders": open_orders,
             "max_retries": int(settings.get("max_retries", 3))}
 
 
@@ -39,9 +48,25 @@ def _evaluate_inventory(state: RestockingState) -> dict[str, Any]:
     candidates: list[dict[str, Any]] = []
     expiry_watch: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    data_issues: list[dict[str, Any]] = []
+    open_orders = {int(k): int(v) for k, v in (state.get("open_orders") or {}).items()}
 
     for product in state["products"]:
         product_id = int(product["product_id"])
+        product_name = product.get("product_name", f"Product {product_id}")
+
+        # Story 2 AC 3: Stale or missing inventory data is reported as a data issue, never zero stock
+        raw_on_hand = product.get("on_hand", product.get("stock_quantity"))
+        if raw_on_hand is None or product.get("data_stale") is True:
+            issue = {
+                "product_id": product_id,
+                "product_name": product_name,
+                "reason": "Data issue: missing or stale inventory data.",
+            }
+            data_issues.append(issue)
+            skipped.append(issue)
+            continue
+
         category = product["category"]
         rules = category_thresholds(
             state["settings"], category, product.get("subcategory") or ""
@@ -50,11 +75,11 @@ def _evaluate_inventory(state: RestockingState) -> dict[str, Any]:
         expiring = []
         for batch in product.get("batches", []):
             quantity = int(batch["stock_quantity"])
-            expires_on = date.fromisoformat(batch["expiration_date"])
+            expires_on = date.fromisoformat(str(batch["expiration_date"]))
             days_left = (expires_on - as_of).days
             if quantity > 0 and 0 <= days_left <= expiry_days:
                 expiring.append({
-                    "batch_id": batch["batch_id"],
+                    "batch_id": batch.get("batch_id"),
                     "expires_on": expires_on.isoformat(),
                     "days_left": days_left,
                     "quantity": quantity,
@@ -62,12 +87,15 @@ def _evaluate_inventory(state: RestockingState) -> dict[str, Any]:
         if expiring:
             expiry_watch.append({
                 "product_id": product_id,
-                "product_name": product["product_name"],
+                "product_name": product_name,
                 "batches": expiring,
             })
 
         demand_level = str(product.get("demand_level", "Low")).strip().lower()
-        stock = int(product["on_hand"])
+        stock = int(raw_on_hand)
+        on_order = int(open_orders.get(product_id, product.get("on_order_quantity", 0)))
+        effective_stock = stock + on_order
+
         reason = None
         trigger_qty = None
         demand_threshold = None
@@ -76,10 +104,11 @@ def _evaluate_inventory(state: RestockingState) -> dict[str, Any]:
         elif demand_level == "medium":
             demand_threshold = int(rules.get("medium_demand_qty", 12))
 
-        if expiring and demand_threshold is not None and stock > demand_threshold:
+        # Decision D-06 & E7: Near-expiry Low-demand stock OR stock above threshold routes to Offer review
+        if expiring and (demand_threshold is None or stock > demand_threshold):
             skipped.append({
                 "product_id": product_id,
-                "product_name": product["product_name"],
+                "product_name": product_name,
                 "reason": "Near-expiry stock is above its restock threshold; send it for offer review instead.",
             })
             continue
@@ -94,10 +123,21 @@ def _evaluate_inventory(state: RestockingState) -> dict[str, Any]:
         if reason is None:
             continue
         trigger_qty = trigger_qty or demand_threshold or DEFAULT_STOCK_TARGET
+
+        # Story 2 AC 4: Open restock requests and quantities on order prevent duplicate triggers
+        if on_order > 0 and effective_stock > trigger_qty:
+            skipped.append({
+                "product_id": product_id,
+                "product_name": product_name,
+                "on_order_quantity": on_order,
+                "reason": f"Open restock order ({on_order} units on order) already covers this shortage.",
+            })
+            continue
+
         if product_id in state["active_offers"]:
             skipped.append({
                 "product_id": product_id,
-                "product_name": product["product_name"],
+                "product_name": product_name,
                 "reason": "An active offer is already clearing this product.",
             })
             continue
@@ -105,12 +145,13 @@ def _evaluate_inventory(state: RestockingState) -> dict[str, Any]:
         candidates.append({
             "product_id": product_id,
             "sku": product["sku"],
-            "product_name": product["product_name"],
+            "product_name": product_name,
             "category": category,
             "subcategory": product.get("subcategory") or "",
             "demand_level": demand_level.upper(),
             "on_hand": stock,
-            "requested_quantity": max(1, trigger_qty - stock),
+            "on_order_quantity": on_order,
+            "requested_quantity": max(1, trigger_qty - effective_stock),
             "trigger_reason": reason,
             "unit": product.get("unit") or "piece",
             "expiring_batches": expiring,
@@ -118,7 +159,7 @@ def _evaluate_inventory(state: RestockingState) -> dict[str, Any]:
         })
 
     return {"candidates": candidates, "expiry_watch": expiry_watch,
-            "skipped_products": skipped}
+            "skipped_products": skipped, "data_issues": data_issues}
 
 
 DEFAULT_STOCK_TARGET = 25
@@ -160,35 +201,145 @@ def _load_suppliers(state: RestockingState, repository: RestockRepository) -> di
                                    if line["category"] not in options_by_category]}
 
 
+def _apply_reviewer_feedback(
+    lines: list[dict[str, Any]],
+    feedback: str,
+    adjustments: dict[str, Any] | None = None,
+    previous_lines: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Applies reviewer rejection notes / structured adjustments and highlights changed fields (Story 3 AC 3)."""
+    adjustments = dict(adjustments or {})
+    note = (feedback or "").strip()
+    if not note and not adjustments:
+        return lines, []
+
+    prev_by_pid = {int(item["product_id"]): item for item in (previous_lines or lines)}
+    qty_overrides = {int(k): int(v) for k, v in (adjustments.get("quantities") or {}).items()}
+    sup_overrides = {int(k): int(v) for k, v in (adjustments.get("suppliers") or {}).items()}
+    skip_pids = {int(pid) for pid in (adjustments.get("skip_product_ids") or [])}
+
+    # Parse common natural-language directives in reviewer feedback notes
+    low = note.lower()
+    wants_alternate_supplier = bool(
+        adjustments.get("use_alternate_supplier")
+        or any(phrase in low for phrase in ("different supplier", "alternate supplier", "other supplier", "change supplier", "faster supplier"))
+    )
+    explicit_qty_match = re.search(r"(?:quantity|qty)\s*(?:to|=|:)\s*(\d+)", low)
+    global_qty_override = int(explicit_qty_match.group(1)) if explicit_qty_match else adjustments.get("requested_quantity")
+    pct_reduce_match = re.search(r"reduce\s+(?:quantity\s+)?by\s+(\d+)\s*%", low)
+    pct_increase_match = re.search(r"increase\s+(?:quantity\s+)?by\s+(\d+)\s*%", low)
+
+    updated_lines: list[dict[str, Any]] = []
+    highlighted_changes: list[dict[str, Any]] = []
+
+    for orig in lines:
+        pid = int(orig["product_id"])
+        if pid in skip_pids:
+            highlighted_changes.append({
+                "product_id": pid,
+                "field": "line_removed",
+                "before": orig["requested_quantity"],
+                "after": 0,
+            })
+            continue
+
+        line = dict(orig)
+        prev = prev_by_pid.get(pid, orig)
+        line_changes: dict[str, dict[str, Any]] = {}
+
+        # 1. Supplier adjustment
+        options = line.get("supplier_options") or []
+        target_sup_id = sup_overrides.get(pid)
+        chosen_sup = None
+        if target_sup_id is not None:
+            chosen_sup = next((s for s in options if int(s["supplier_id"]) == target_sup_id), None)
+        elif wants_alternate_supplier and len(options) > 1:
+            current_sup_id = int(prev.get("supplier_id", line["supplier_id"]))
+            chosen_sup = next((s for s in options if int(s["supplier_id"]) != current_sup_id), None)
+
+        if chosen_sup is not None and int(chosen_sup["supplier_id"]) != int(prev.get("supplier_id", line["supplier_id"])):
+            old_sup = prev.get("supplier_name", line["supplier_name"])
+            line["supplier_id"] = int(chosen_sup["supplier_id"])
+            line["supplier_name"] = chosen_sup["supplier_name"]
+            line["lead_time_days"] = int(chosen_sup["shipping_duration_days"])
+            line_changes["supplier"] = {"before": old_sup, "after": chosen_sup["supplier_name"]}
+
+        # 2. Quantity adjustment
+        old_qty = int(prev.get("requested_quantity", line["requested_quantity"]))
+        new_qty = old_qty
+        if pid in qty_overrides:
+            new_qty = qty_overrides[pid]
+        elif global_qty_override is not None:
+            new_qty = int(global_qty_override)
+        elif pct_reduce_match:
+            pct = int(pct_reduce_match.group(1))
+            new_qty = max(1, int(round(old_qty * (100 - pct) / 100.0)))
+        elif pct_increase_match:
+            pct = int(pct_increase_match.group(1))
+            new_qty = max(1, int(round(old_qty * (100 + pct) / 100.0)))
+
+        if new_qty != old_qty:
+            line["requested_quantity"] = new_qty
+            line_changes["requested_quantity"] = {"before": old_qty, "after": new_qty}
+
+        if line_changes:
+            line["changed_fields"] = line_changes
+            for field_name, diff in line_changes.items():
+                highlighted_changes.append({
+                    "product_id": pid,
+                    "field": field_name,
+                    "before": diff["before"],
+                    "after": diff["after"],
+                })
+
+        updated_lines.append(line)
+
+    return updated_lines, highlighted_changes
+
+
 def _draft_report(state: RestockingState, repository: RestockRepository) -> dict[str, Any]:
-    if not state["candidates"]:
+    candidates = list(state["candidates"])
+    highlighted_changes: list[dict[str, Any]] = []
+    if int(state.get("retry_count", 0)) > 0 and (state.get("feedback") or state.get("reviewer_adjustments")):
+        candidates, highlighted_changes = _apply_reviewer_feedback(
+            candidates,
+            state.get("feedback", ""),
+            state.get("reviewer_adjustments"),
+            state.get("previous_lines"),
+        )
+
+    if not candidates:
         return {"status": "no_action", "draft": {"lines": [],
             "expiry_watch": state["expiry_watch"],
-            "skipped_products": state["skipped_products"]}}
+            "skipped_products": state["skipped_products"],
+            "data_issues": state.get("data_issues", [])}}
     if state.get("unsourced_products"):
         missing = ", ".join(item["product_name"] for item in state["unsourced_products"])
         return {"status": "sourcing_exception",
                 "feedback": f"No eligible category supplier for: {missing}."}
-    for line in state["candidates"]:
+    for line in candidates:
         quantity = line["requested_quantity"]
-        if not isinstance(quantity, int) or quantity <= 0:
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
             raise ValueError(f"Invalid restock quantity for {line['product_name']}.")
 
     draft = {
         "run_id": state["run_id"],
         "branch_id": state["branch_id"],
         "as_of": state["as_of"],
-        "lines": state["candidates"],
+        "lines": candidates,
         "expiry_watch": state["expiry_watch"],
         "skipped_products": state["skipped_products"],
+        "data_issues": state.get("data_issues", []),
         "reviewer_feedback": state.get("feedback", ""),
+        "changed_fields": highlighted_changes,
     }
     version_hash = _stable_hash(draft)
     draft["version_hash"] = version_hash
-    saved_state = {**state, "draft": draft, "version_hash": version_hash}
+    saved_state = {**state, "candidates": candidates, "draft": draft, "version_hash": version_hash}
     version, version_hash, order_rows = repository.save_draft(saved_state)
-    return {"draft": draft, "draft_version": version,
+    return {"candidates": candidates, "draft": draft, "draft_version": version,
             "version_hash": version_hash, "order_rows": order_rows,
+            "previous_lines": candidates,
             "status": "waiting_approval"}
 
 
@@ -205,6 +356,7 @@ def _human_review(state: RestockingState, authorizer: ReviewerAuthorizer) -> dic
     decision = str(response.get("decision", "")).upper()
     actor_id = str(response.get("actor_id", "")).strip()
     reason = str(response.get("reason", "")).strip()
+    adjustments = dict(response.get("adjustments") or {})
     if decision not in {"APPROVE", "REJECT"}:
         raise ValueError("Decision must be APPROVE or REJECT.")
     if not actor_id:
@@ -213,7 +365,8 @@ def _human_review(state: RestockingState, authorizer: ReviewerAuthorizer) -> dic
         raise ValueError("A reason is required when rejecting a draft.")
     role = authorizer.authorize_branch_reviewer(actor_id, state["branch_id"])
     return {"decision": decision, "reviewer_id": actor_id,
-            "reviewer_role": role, "feedback": reason}
+            "reviewer_role": role, "feedback": reason,
+            "reviewer_adjustments": adjustments}
 
 
 def _route_after_draft(state: RestockingState) -> str:
@@ -339,12 +492,16 @@ def start_run(app: Any, state: RestockingState) -> dict[str, Any]:
 
 
 def resume_review(app: Any, run_id: str, decision: str,
-                  actor_id: str, reason: str = "") -> dict[str, Any]:
+                  actor_id: str, reason: str = "",
+                  adjustments: dict[str, Any] | None = None) -> dict[str, Any]:
     decision = decision.upper()
     if decision not in {"APPROVE", "REJECT"}:
         raise ValueError("Decision must be APPROVE or REJECT.")
     config = {"configurable": {"thread_id": run_id}}
+    payload: dict[str, Any] = {"decision": decision, "actor_id": actor_id, "reason": reason}
+    if adjustments:
+        payload["adjustments"] = dict(adjustments)
     return app.invoke(
-        Command(resume={"decision": decision, "actor_id": actor_id, "reason": reason}),
+        Command(resume=payload),
         config=config,
     )

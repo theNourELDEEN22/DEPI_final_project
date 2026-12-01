@@ -19,7 +19,11 @@ def test_runs_with_only_human_approvals(result):
 def test_every_stage_completed(result):
     assert result.plan["outcome"] == "submitted"
     assert result.activation.outcome == ActivationOutcome.ACTIVATED
-    assert result.monitor.action in (MonitorAction.STOPPED_AT_CAP, MonitorAction.ENDED)
+    assert result.monitor.action in (
+        MonitorAction.STOPPED_AT_CAP,
+        MonitorAction.STOPPED_OUT_OF_STOCK,
+        MonitorAction.ENDED,
+    )
     assert result.reevaluation["evaluated_product_ids"] == [result.pilot.cases["near_expiry_overstock"]]
     assert result.impact.is_final
     assert len(result.outbox.messages) == 1
@@ -50,8 +54,8 @@ def test_manager_report_labels_its_estimate(result):
 
 
 def test_only_the_known_h1_gap_is_refused_by_the_contract(result):
-    assert result.contract_violations  # gap G-1, see docs/EVENT_CONTRACTS.md
-    assert all("must list its expiring batches" in v for v in result.contract_violations)
+    # G-1 resolved: all H1 signals include expiring batches and pass strict contract validation
+    assert result.contract_violations == []
 
 
 def test_same_seed_gives_the_same_numbers(result):
@@ -66,6 +70,10 @@ def test_a_flaky_pos_changes_nothing_for_the_people(pos):
     flaky = run_full_scenario(seed=7, pos=MockPOS.scenario(pos))
     assert len(flaky.human_actions) == 1
     assert flaky.activation.outcome == ActivationOutcome.ACTIVATED
-    assert flaky.monitor.action in (MonitorAction.STOPPED_AT_CAP, MonitorAction.ENDED)
+    assert flaky.monitor.action in (
+        MonitorAction.STOPPED_AT_CAP,
+        MonitorAction.STOPPED_OUT_OF_STOCK,
+        MonitorAction.ENDED,
+    )
     assert flaky.pos.live_offers() == {}
     assert flaky.offer_check["status"] == "OK"

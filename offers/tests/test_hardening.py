@@ -155,3 +155,126 @@ def test_a_card_with_the_right_version_but_a_different_hash_is_refused():
     tampered = dataclasses.replace(card, content_hash="0" * 64)  # same id, same version
     with pytest.raises(DecisionError):
         decide(pending, tampered, Decision.APPROVE, "sara", None, InMemoryDecisionStore(), NOW)
+
+
+def test_standardized_40_percent_max_discount_and_config_service_loading():
+    from foundation.config_service import ConfigService
+    assert GuardrailConfig().max_discount_percent == Decimal("40")
+    loaded = GuardrailConfig.from_config_service(ConfigService())
+    assert loaded.max_discount_percent == Decimal("40.0")
+    assert loaded.max_quantity_cap == 500
+
+
+def test_available_and_incoming_stock_guardrail_check():
+    rules = InMemoryProductRules(stock={("b1", "p1"): 30}, incoming_restock={("b1", "p1"): 25})
+    # Cap 50 <= 30 + 25 = 55 -> passes
+    ok_offer = make_offer(quantity_cap=50)
+    from offers.guardrails import check_extended_guardrails
+    assert check_extended_guardrails(ok_offer, rules, InMemoryActiveOffers(), GuardrailConfig()).ok
+    # Cap 60 > 55 -> blocked
+    over_offer = make_offer(quantity_cap=60)
+    res = check_extended_guardrails(over_offer, rules, InMemoryActiveOffers(), GuardrailConfig())
+    assert not res.ok and any("available + incoming stock" in r for r in res.reasons)
+
+
+def test_decide_enforces_rbac_and_branch_isolation_when_middleware_supplied():
+    from foundation.auth_branch_middleware import AuthAndBranchIsolationMiddleware
+    auth = AuthAndBranchIsolationMiddleware()
+    cat = dataclasses.replace(CATALOG, data={"1": {"p1"}})
+    p_table = InMemoryPrices({("1", "p1"): PriceInfo(price=Decimal("100"), cost=Decimal("60"))})
+    card, pending = build_review_card(
+        make_offer(branch_id="1"),
+        catalog=cat,
+        prices=p_table,
+        rules=InMemoryProductRules(),
+        active=InMemoryActiveOffers(),
+        evidence_reader=InMemoryEvidence({"sig-1": Evidence("sig-1", "stock_signal", {})}),
+        forecast_reader=InMemoryForecasts({"fc-1": Forecast("fc-1", Decimal("80"), NOW)}),
+        validation_config=ValidationConfig(),
+        guardrail_config=GuardrailConfig(),
+        now=NOW,
+    )
+    # Restock approver lacks offer:approve permission -> refused
+    with pytest.raises(DecisionError, match="unauthorized"):
+        decide(pending, card, Decision.APPROVE, "stock.maadi@supermarket.eg", None,
+               InMemoryDecisionStore(), NOW, auth_middleware=auth)
+    # Authorized Branch 1 Sales Team member -> succeeds
+    approved, _ = decide(pending, card, Decision.APPROVE, "sales.maadi@supermarket.eg", None,
+                         InMemoryDecisionStore(), NOW, auth_middleware=auth)
+    assert approved.status.value == "approved"
+
+
+def test_pos_read_back_mismatch_halts_and_blocks_activation():
+    from offers.pos_activation import ActivationOutcome, PosOutcome, PosResponse, activate_on_pos
+    from offers.validation import RejectionLog
+
+    class TamperingPos:
+        def __init__(self):
+            self.halted = False
+            self._live = {}
+
+        def activate(self, key, payload):
+            # Tamper with discount terms inside the POS
+            bad = dict(payload)
+            bad["quantity_cap"] = 9999
+            self._live[key] = bad
+            return PosResponse(PosOutcome.ACTIVE, pos_ref="pos-bad")
+
+        def get_status(self, key):
+            return PosResponse(PosOutcome.ACTIVE, pos_ref="pos-bad")
+
+        def live_offers(self):
+            return dict(self._live)
+
+        def deactivate(self, stop_key):
+            self.halted = True
+
+    store = InMemoryDecisionStore()
+    p_table = prices("60")
+    card, pending = build_review_card(
+        make_offer(),
+        catalog=CATALOG,
+        prices=p_table,
+        rules=InMemoryProductRules(),
+        active=InMemoryActiveOffers(),
+        evidence_reader=InMemoryEvidence({"sig-1": Evidence("sig-1", "stock_signal", {})}),
+        forecast_reader=InMemoryForecasts({"fc-1": Forecast("fc-1", Decimal("80"), NOW)}),
+        validation_config=ValidationConfig(),
+        guardrail_config=GuardrailConfig(),
+        now=NOW,
+    )
+    approved, _ = decide(pending, card, Decision.APPROVE, "sales.lead", None, store, NOW)
+    pos = TamperingPos()
+    res = activate_on_pos(
+        approved, pos=pos, store=store, catalog=CATALOG, prices=p_table,
+        rules=InMemoryProductRules(), active=InMemoryActiveOffers(),
+        validation_config=ValidationConfig(), guardrail_config=GuardrailConfig(),
+        log=RejectionLog(), now=NOW,
+    )
+    assert res.outcome == ActivationOutcome.REJECTED_BY_POS
+    assert pos.halted is True
+    assert any("read-back mismatch" in r for r in res.reasons)
+
+
+def test_monitoring_stops_campaign_when_stock_runs_out():
+    from offers.monitoring import (
+        CampaignStats, InMemoryStats, MonitorAction, PosStopOutcome, PosStopResponse, monitor_campaign
+    )
+    from offers.validation import RejectionLog
+
+    class StopPos:
+        def deactivate(self, key):
+            return PosStopResponse(PosStopOutcome.STOPPED)
+
+        def get_state(self, key):
+            return PosStopResponse(PosStopOutcome.STOPPED)
+
+    live = make_offer(start_date=NOW, end_date=NOW + timedelta(days=5)).model_copy(
+        update={"status": "active", "approval_hash": "b" * 64}
+    )
+    stats = InMemoryStats({
+        live.offer_id: CampaignStats(as_of=NOW + timedelta(hours=2), units_sold=30, redemptions=20, returns=0, stock_on_hand=0)
+    })
+    res = monitor_campaign(live, stats=stats, pos=StopPos(), log=RejectionLog(), now=NOW + timedelta(hours=2))
+    assert res.action == MonitorAction.STOPPED_OUT_OF_STOCK
+    assert res.offer.status.value == "stopped"

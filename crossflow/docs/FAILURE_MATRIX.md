@@ -25,8 +25,8 @@ Every failure case the project promises to handle, where it's handled, and the t
 | F15 | AI or system identity tries to change a demand level | refused | `test_demand.py::test_ai_and_system_*` | ✅ |
 | F16 | Demand proposal goes stale before it's applied | refused | `test_demand.py::test_stale_*` | ✅ |
 | F17 | Flaky POS during the full scenario | same outcome, still one human action | `test_scenario.py::test_a_flaky_pos_*` | ✅ |
-| F18 | Near-expiry Low-demand stock | offer, not restock | `test_handoffs.py::test_restocking_fully_agrees_*` | ⚠️ D-06 |
-| F19 | H1 near-expiry reorder signals without batches | refused by the contract | `test_contracts.py::test_restocking_signal_message_*` | ⚠️ G-1 |
+| F18 | Near-expiry Low-demand stock | offer, not restock | `test_handoffs.py::test_restocking_fully_agrees_*` | ✅ |
+| F19 | H1 near-expiry reorder signals include batches | accepted by the contract | `test_contracts.py::test_restocking_signal_message_*` | ✅ |
 
 ## Inside the workflows (owned by M1–M4, listed so the matrix is complete)
 
@@ -37,9 +37,9 @@ Every failure case the project promises to handle, where it's handled, and the t
 | W03 | Approval of an old version | `offers/tests/test_decisions.py`, `test_hardening.py` | ✅ |
 | W04 | Missing KPI data, so no impact and no report | `offers/tests/test_failure_cases.py` | ✅ |
 | W05 | AI agent failure or invalid output (Strategist) | `offer_strategist/tests/test_graph.py` | ✅ |
-| W06 | Restocking: email failure, reviewer never answers (B15) | none: **Restocking has no tests yet** | ⏳ M2 |
-| W07 | Duplicate scheduler run: no duplicate emails, reports or offers (A16) | on the unmerged `foundation/complete-foundation-A4-A17` branch | ⏳ M1 |
-| W08 | Late data, KPI mismatch, AI failure in reports (C15) | Epic C not in the repo yet | ⏳ M3 |
+| W06 | Restocking: email failure, reviewer never answers (B15) | `restocking/tests/test_restocking_workflow.py` | ✅ |
+| W07 | Duplicate scheduler run: no duplicate emails, reports or offers (A16) | `foundation/tests/test_duplicate_scheduler_and_stale_data.py` | ✅ |
+| W08 | Late data, KPI mismatch, AI failure in reports (C15) | `reporting/tests/test_executive_summary.py`, `test_report_workflow.py` | ✅ |
 
 ## Pilot comparison
 

@@ -10,6 +10,8 @@ class RestockingState(TypedDict, total=False):
     settings: dict[str, Any]
     products: list[dict[str, Any]]
     active_offers: list[int]
+    open_orders: dict[int, int]
+    data_issues: list[dict[str, Any]]
     expiry_watch: list[dict[str, Any]]
     candidates: list[dict[str, Any]]
     skipped_products: list[dict[str, Any]]
@@ -24,6 +26,8 @@ class RestockingState(TypedDict, total=False):
     reviewer_role: str
     decision: Literal["APPROVE", "REJECT"]
     feedback: str
+    reviewer_adjustments: dict[str, Any]
+    previous_lines: list[dict[str, Any]]
     approval_valid: bool
     status: str
     errors: list[str]

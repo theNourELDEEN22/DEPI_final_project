@@ -40,17 +40,12 @@ Define standardized KPI calculations shared by Branch Reporting (Epic C) and Off
 - Transactions must be counted using distinct transaction_id.
 - Returns must be handled separately from sales.
 
-## 6. Pending Business Decisions
+## 6. Resolved Business Decisions (Task C1 / Week 1 D-05)
 
-The following points require confirmation before final KPI implementation:
-
-1. Is total_amount before or after discount?
-2. Are product prices tax-inclusive?
-3. Is historical cost available at sale time?
-4. How should partial returns be allocated to reporting periods?
-
-## 7. Integration with Epic D
-
+1. **`total_amount` vs discount:** `sales_transactions.total_amount` is net of line discount (`quantity * unit_price - discount_amount`). `Gross Sales = total_amount + discount_amount = quantity * unit_price`.
+2. **Tax treatment:** Shelf prices are VAT-inclusive (Egypt 14% VAT); net revenue is reported VAT-inclusive and labeled consistently.
+3. **Product cost:** Pilot uses `products.cost_price` (`Decimal`); missing cost hides `Gross Profit` (`None` / `N/A`), never `0`.
+4. **Returns & units:** Returns are allocated to the reporting period `[start, end)` by `returned_at`. Both gross `units` (`units_sold`) and `net_units` (`units_sold - returned_units`) are exposed in `BranchKPIs`.
 
 ## 7. Integration with Epic D
 
@@ -74,7 +69,7 @@ The shared KPI service must expose:
 ### Return Rules
 
 - Return None when required KPI data is unavailable.
-- Monetary values must use Decimal.
+- Monetary values must use Decimal (quantized half-up to `0.01`).
 - All calculations must be branch-scoped.
 - All calculations must respect the requested product IDs and period.
 - Epic D must not independently recalculate these KPIs.
@@ -91,5 +86,5 @@ The implementation must remain compatible with the KpiReader Protocol in offers/
 
 
 ## 8. Version
-Contract Version: 0.1.0
-Status: Draft - Pending Team Review
+Contract Version: 1.0.0
+Status: Approved - Signed Off by M3 & M5

@@ -1,4 +1,10 @@
 
+from datetime import date
+from typing import Literal
+
+from foundation.idempotency_store import build_idempotency_key
+from foundation.money_time_utils import resolve_daily_period, resolve_monthly_period
+
 from reporting.completeness import (
     check_data_completeness,
     wait_for_data_completeness,
@@ -24,8 +30,10 @@ from reporting.repository import ReportingRepository
 from reporting.kpis import (
     calculate_gross_sales,
     calculate_discounts,
+    calculate_refunds,
     calculate_net_revenue,
     calculate_units_sold,
+    calculate_net_units,
     calculate_transactions,
     calculate_cogs,
     calculate_gross_profit,
@@ -33,10 +41,43 @@ from reporting.kpis import (
 )
 
 from reporting.offers_adapter import build_offer_report_summaries
+from reporting.restock_service import build_restock_section
 
 from offers.guardrails import PriceReader
 from offers.monitoring import CampaignStats
 from offers.schema import Offer
+
+
+def resolve_report_period(
+    branch_id: int,
+    report_type: Literal["DAILY", "MONTHLY"] | str,
+    *,
+    target_date: date | str | None = None,
+    year: int | None = None,
+    month: int | None = None,
+    tz_name: str = "Africa/Cairo",
+) -> tuple[ReportingPeriod, str, str]:
+    """
+    Task C2: Resolve half-open Daily or Monthly period in business timezone -> UTC,
+    returning `(ReportingPeriod, run_id, idempotency_key)` scoped per branch.
+    """
+    validate_branch_id(branch_id)
+    norm_type = str(report_type).strip().upper()
+    if norm_type == "DAILY":
+        if target_date is None:
+            raise ValueError("target_date is required for DAILY report period")
+        hp = resolve_daily_period(target_date, tz_name=tz_name)
+    elif norm_type == "MONTHLY":
+        if year is None or month is None:
+            raise ValueError("year and month are required for MONTHLY report period")
+        hp = resolve_monthly_period(year, month, tz_name=tz_name)
+    else:
+        raise ValueError(f"Unsupported report_type: {report_type!r}")
+
+    period = ReportingPeriod(start=hp.start_utc, end=hp.end_utc)
+    run_id = f"report:{norm_type.lower()}:b{branch_id}:{hp.label}"
+    idem_key = build_idempotency_key(f"{norm_type.lower()}_report", branch_id, hp.label)
+    return period, run_id, idem_key
 
 
 def load_branch_report_data(
@@ -45,6 +86,13 @@ def load_branch_report_data(
     period: ReportingPeriod,
     data_wait_timeout_seconds: float = 0,
     retry_interval_seconds: float = 5,
+    *,
+    snapshot_ref: str = "live",
+    query_version: str = "v1",
+    run_id: str | None = None,
+    idempotency_key: str | None = None,
+    report_type: Literal["DAILY", "MONTHLY"] | None = None,
+    include_restock_section: bool = False,
 ) -> BranchReportData:
     """
     Load branch data, validate source records,
@@ -171,12 +219,21 @@ def load_branch_report_data(
             transactions,
         )
 
+    refunds = calculate_refunds(returns) if available_sources.get("returns", False) else None
+    net_units = (
+        calculate_net_units(sales_lines, returns)
+        if available_sources.get("sales", False) and available_sources.get("returns", False)
+        else None
+    )
+
     kpis = BranchKPIs(
         branch_id=branch_id,
         gross_sales=gross_sales,
         discounts=discounts,
+        refunds=refunds,
         net_revenue=net_revenue,
         units=units,
+        net_units=net_units,
         transactions=transactions,
         cogs=cogs,
         gross_profit=gross_profit,
@@ -220,6 +277,14 @@ def load_branch_report_data(
         cutoff_time=source_status.cutoff_time,
     )
 
+    restock_sec = None
+    if (
+        include_restock_section
+        and available_sources.get("inventory_movements", False)
+        and hasattr(repository, "fetch_inventory_movements")
+    ):
+        restock_sec = build_restock_section(repository, branch_id, period)
+
     return BranchReportData(
         branch_id=branch_id,
         period=period,
@@ -228,6 +293,12 @@ def load_branch_report_data(
         products=products,
         data_status=data_status,
         kpis=kpis,
+        snapshot_ref=snapshot_ref,
+        query_version=query_version,
+        run_id=run_id,
+        idempotency_key=idempotency_key,
+        report_type=report_type,
+        restock_section=restock_sec,
     )
 
 

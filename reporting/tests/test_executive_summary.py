@@ -70,3 +70,31 @@ def test_executive_summary_unavailable_report():
 
     assert summary["status"] == "unavailable"
     assert "Sales data is unavailable." in summary["insights"]
+
+
+def test_executive_summary_ai_verified_and_fallback_on_hallucination_or_failure():
+    report = create_report("complete")
+
+    # 1. AI uses only real KPI numbers -> accepted
+    good = build_executive_summary(
+        report,
+        ai_generator=lambda _ctx: "Branch 1 achieved Net Revenue of 850.00 across 10 transactions with Gross Profit 350.00.",
+    )
+    assert good["summary_source"] == "ai_verified"
+    assert "850.00" in good["narrative_text"]
+
+    # 2. AI hallucinates a number (99999) not in KPIs -> falls back to fixed template (Story 6 AC 5)
+    hallucinated = build_executive_summary(
+        report,
+        ai_generator=lambda _ctx: "Branch 1 made 99999 in profit!",
+    )
+    assert hallucinated["summary_source"] == "fixed_template_fallback"
+    assert "Gross Sales 1000" in hallucinated["narrative_text"]
+
+    # 3. AI raises exception -> falls back to fixed template (Task C10 & C15)
+    def failing_ai(_ctx):
+        raise RuntimeError("LLM timeout")
+
+    failed = build_executive_summary(report, ai_generator=failing_ai)
+    assert failed["summary_source"] == "fixed_template_fallback"
+    assert "Net Revenue 850" in failed["narrative_text"]

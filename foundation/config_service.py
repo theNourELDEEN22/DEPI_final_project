@@ -77,6 +77,7 @@ class OfferGuardrailConfig:
     """Guardrail limits for Epic D (Offers), compatible with M4's GuardrailConfig."""
     max_discount_percent: Decimal = Decimal("40.0")
     min_margin_percent: Decimal = Decimal("5.0")
+    max_quantity_cap: int = 500
 
     @property
     def max_discount_pct(self) -> Decimal:
@@ -85,6 +86,16 @@ class OfferGuardrailConfig:
     @property
     def min_margin_pct(self) -> Decimal:
         return self.min_margin_percent
+
+
+@dataclass(frozen=True)
+class ConfigVersionEntry:
+    """Immutable audit record of a configuration version (Story 1 AC 5)."""
+    config_key: str
+    branch_id: int
+    version: int
+    config_value: Dict[str, Any]
+    updated_by: str
 
 
 # Default seed matching `001_shared_foundation_schema.sql`
@@ -122,6 +133,7 @@ DEFAULT_CONFIG_SEED: Dict[tuple[str, int], Dict[str, Any]] = {
     ("offer_guardrails", 0): {
         "max_discount_pct": 40.0,
         "min_margin_pct": 5.0,
+        "max_quantity_cap": 500,
     },
     ("authorized_recipients", 1): {
         "restock_approver": "stock.maadi@supermarket.eg",
@@ -147,10 +159,36 @@ class InMemoryConfigBackend:
     def __init__(self, initial_data: Optional[Dict[tuple[str, int], Dict[str, Any]]] = None) -> None:
         source = initial_data if initial_data is not None else DEFAULT_CONFIG_SEED
         self._store: Dict[tuple[str, int], Dict[str, Any]] = copy.deepcopy(source)
+        self._versions: Dict[tuple[str, int], int] = {k: 1 for k in self._store}
+        self._history: list[ConfigVersionEntry] = [
+            ConfigVersionEntry(
+                config_key=k[0],
+                branch_id=k[1],
+                version=1,
+                config_value=copy.deepcopy(v),
+                updated_by="seed",
+            )
+            for k, v in self._store.items()
+        ]
 
     def get_row(self, config_key: str, branch_id: int) -> Optional[Dict[str, Any]]:
         val = self._store.get((config_key, branch_id))
         return copy.deepcopy(val) if val is not None else None
+
+    def get_version(self, config_key: str, branch_id: int) -> int:
+        return self._versions.get((config_key, branch_id), 0)
+
+    def get_history(
+        self,
+        config_key: Optional[str] = None,
+        branch_id: Optional[int] = None,
+    ) -> list[ConfigVersionEntry]:
+        return [
+            copy.deepcopy(entry)
+            for entry in self._history
+            if (config_key is None or entry.config_key == config_key)
+            and (branch_id is None or entry.branch_id == branch_id)
+        ]
 
     def upsert_row(
         self,
@@ -159,7 +197,19 @@ class InMemoryConfigBackend:
         config_value: Dict[str, Any],
         updated_by: str = "system",
     ) -> None:
-        self._store[(config_key, branch_id)] = copy.deepcopy(config_value)
+        key = (config_key, branch_id)
+        next_ver = self._versions.get(key, 0) + 1
+        self._store[key] = copy.deepcopy(config_value)
+        self._versions[key] = next_ver
+        self._history.append(
+            ConfigVersionEntry(
+                config_key=config_key,
+                branch_id=branch_id,
+                version=next_ver,
+                config_value=copy.deepcopy(config_value),
+                updated_by=updated_by,
+            )
+        )
 
 
 class SupabaseConfigBackend:
@@ -377,16 +427,60 @@ class ConfigService:
         raw = self._resolve_config("offer_guardrails", branch_id)
         max_disc = raw.get("max_discount_pct", raw.get("max_discount_percent", 40.0))
         min_marg = raw.get("min_margin_pct", raw.get("min_margin_percent", 5.0))
+        max_cap = int(raw.get("max_quantity_cap", 500))
         return OfferGuardrailConfig(
             max_discount_percent=Decimal(str(max_disc)),
             min_margin_percent=Decimal(str(min_marg)),
+            max_quantity_cap=max_cap,
         )
+
+    def get_config_version(self, config_key: str, branch_id: int = 0) -> int:
+        """Returns the current version number for `(config_key, branch_id)` (Story 1 AC 5)."""
+        getter = getattr(self._backend, "get_version", None)
+        if callable(getter):
+            ver = getter(config_key, branch_id)
+            if ver > 0 or branch_id == 0:
+                return int(ver)
+            return int(getter(config_key, 0))
+        return 1
+
+    def get_config_history(
+        self,
+        config_key: Optional[str] = None,
+        branch_id: Optional[int] = None,
+    ) -> list[ConfigVersionEntry]:
+        """Returns versioned change history entries for configuration updates."""
+        getter = getattr(self._backend, "get_history", None)
+        if callable(getter):
+            return getter(config_key=config_key, branch_id=branch_id)
+        return []
+
+    def update_schedules(
+        self,
+        *,
+        restock_cron: Optional[str] = None,
+        daily_report_cron: Optional[str] = None,
+        timezone: Optional[str] = None,
+        branch_id: int = 0,
+        updated_by: str = "admin",
+    ) -> ScheduleConfig:
+        """Updates schedules/timezone dynamically with version tracking (Story 1 AC 5)."""
+        current = copy.deepcopy(self._resolve_config("schedules", branch_id))
+        if restock_cron is not None:
+            current["restock_cron"] = str(restock_cron).strip()
+        if daily_report_cron is not None:
+            current["daily_report_cron"] = str(daily_report_cron).strip()
+        if timezone is not None:
+            current["timezone"] = str(timezone).strip()
+        self._backend.upsert_row("schedules", branch_id, current, updated_by=updated_by)
+        return self.get_schedules(branch_id=branch_id)
 
     def update_offer_guardrails(
         self,
         *,
         max_discount_pct: Optional[Decimal | float | str] = None,
         min_margin_pct: Optional[Decimal | float | str] = None,
+        max_quantity_cap: Optional[int] = None,
         branch_id: int = 0,
         updated_by: str = "admin",
     ) -> OfferGuardrailConfig:
@@ -401,6 +495,10 @@ class ConfigService:
             if val < Decimal("0") or val >= Decimal("100"):
                 raise ValueError("min_margin_pct must be between 0 and 100.")
             current["min_margin_pct"] = float(val)
+        if max_quantity_cap is not None:
+            if isinstance(max_quantity_cap, bool) or max_quantity_cap <= 0:
+                raise ValueError("max_quantity_cap must be a positive integer.")
+            current["max_quantity_cap"] = int(max_quantity_cap)
 
         self._backend.upsert_row("offer_guardrails", branch_id, current, updated_by=updated_by)
         return self.get_offer_guardrails(branch_id=branch_id)

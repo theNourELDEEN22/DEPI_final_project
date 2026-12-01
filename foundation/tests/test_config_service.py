@@ -111,11 +111,25 @@ class TestConfigServiceA4(unittest.TestCase):
         g1 = self.service.get_offer_guardrails()
         self.assertEqual(g1.max_discount_percent, Decimal("40.0"))
         self.assertEqual(g1.min_margin_percent, Decimal("5.0"))
+        self.assertEqual(g1.max_quantity_cap, 500)
+        self.assertEqual(self.service.get_config_version("offer_guardrails", 0), 1)
 
-        self.service.update_offer_guardrails(max_discount_pct=Decimal("35.0"), min_margin_pct=Decimal("8.5"))
+        self.service.update_offer_guardrails(
+            max_discount_pct=Decimal("35.0"),
+            min_margin_pct=Decimal("8.5"),
+            max_quantity_cap=300,
+            updated_by="sales_lead",
+        )
         g2 = self.service.get_offer_guardrails()
         self.assertEqual(g2.max_discount_percent, Decimal("35.0"))
         self.assertEqual(g2.min_margin_percent, Decimal("8.5"))
+        self.assertEqual(g2.max_quantity_cap, 300)
+        self.assertEqual(self.service.get_config_version("offer_guardrails", 0), 2)
+
+        history = self.service.get_config_history(config_key="offer_guardrails", branch_id=0)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[-1].version, 2)
+        self.assertEqual(history[-1].updated_by, "sales_lead")
 
 
 if __name__ == "__main__":

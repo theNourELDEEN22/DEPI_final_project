@@ -87,19 +87,22 @@ def test_clearance_window_must_be_positive():
 
 
 def test_restocking_signal_message_through_the_contract():
-    """The format Restocking publishes today, checked against H1. Two facts for M2:
-    expiry-only signals pass; NEAR_EXPIRY *reorder* signals carry no batches (gap G-1)."""
+    """The format Restocking publishes today, checked against H1:
+    both expiry-only signals and NEAR_EXPIRY reorder signals list their expiring batches (G-1 resolved)."""
     pilot = generate_pilot_branch(7)
     evaluation = _evaluate_inventory({"as_of": pilot.as_of.isoformat(), "products": pilot.restock_inventory(),
                                       "settings": pilot.settings, "active_offers": []})
     run = {"run_id": "restock:1:2026-11-10", "branch_id": 1, **evaluation}
     signals, violations = parse_restock_signal_message(restock_signal_message(run), AT)
 
+    assert violations == []
     overstock = pilot.cases["near_expiry_overstock"]
     assert any(s.product_id == overstock and s.signal_type.value == "NEAR_EXPIRY" for s in signals)
     reorder_near_expiry = {c["product_id"] for c in evaluation["candidates"] if c["trigger_reason"] == "NEAR_EXPIRY"}
-    assert reorder_near_expiry and len(violations) == len(reorder_near_expiry)
-    assert all("must list its expiring batches" in v for v in violations)
+    assert reorder_near_expiry
+    for pid in reorder_near_expiry:
+        sig = next(s for s in signals if s.product_id == pid)
+        assert sig.expiring_batches
     # idempotency keys are unique and stable
     keys = [s.idempotency_key for s in signals]
     assert len(keys) == len(set(keys))

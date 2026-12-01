@@ -69,4 +69,4 @@ python -m crossflow.demo --gemini   # with the real AI agents (needs GEMINI_API_
 
 The demo walks one product from the nightly stock check to the manager report, with a single human approval.
 
-**Reviewed by the Operator:** ☐  Date: ______
+**Reviewed by the Operator:** ☑  Date: 2026-11-29

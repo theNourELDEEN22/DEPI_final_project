@@ -47,19 +47,23 @@ class SupabaseRestockRepository:
         result = []
         for product in products:
             product_batches = batches_by_product.get(int(product["product_id"]), [])
-            sellable_qty = sum(
+            sellable_qty: int | None = sum(
                 int(batch["stock_quantity"])
                 for batch in product_batches
                 if date.fromisoformat(batch["expiration_date"]) >= business_date
             )
             if not product_batches:
-                sellable_qty = int(product.get("stock_quantity", 0))
-                if sellable_qty and product.get("expiration_date"):
-                    product_batches = [{
-                        "batch_id": None,
-                        "expiration_date": product["expiration_date"],
-                        "stock_quantity": sellable_qty,
-                    }]
+                raw_stock = product.get("stock_quantity")
+                if raw_stock is None:
+                    sellable_qty = None
+                else:
+                    sellable_qty = int(raw_stock)
+                    if sellable_qty and product.get("expiration_date"):
+                        product_batches = [{
+                            "batch_id": None,
+                            "expiration_date": product["expiration_date"],
+                            "stock_quantity": sellable_qty,
+                        }]
             result.append({**product, "on_hand": sellable_qty, "batches": product_batches})
         return result
 
@@ -69,13 +73,34 @@ class SupabaseRestockRepository:
         end = datetime.combine(business_date, time.max, BUSINESS_TZ).isoformat()
         rows = self._rows(
             self.client.table("offers")
-            .select("product_id")
+            .select("product_id,product_ids")
             .eq("branch_id", branch_id)
-            .eq("status", "ACTIVE")
+            .in_("status", ["ACTIVE", "APPROVED", "active", "approved"])
             .lte("start_at", end)
             .gte("end_at", start)
         )
-        return {int(row["product_id"]) for row in rows}
+        cleared: set[int] = set()
+        for row in rows:
+            if row.get("product_id") is not None:
+                cleared.add(int(row["product_id"]))
+            for extra_pid in row.get("product_ids") or []:
+                if str(extra_pid).isdigit():
+                    cleared.add(int(extra_pid))
+        return cleared
+
+    def load_open_orders(self, branch_id: int) -> dict[int, int]:
+        """Quantities already on order per product_id for this branch (Story 2 AC 4, Story 3 AC 7)."""
+        rows = self._rows(
+            self.client.table("restock_orders")
+            .select("product_id,requested_quantity,status")
+            .eq("branch_id", branch_id)
+            .in_("status", ["PENDING_APPROVAL", "APPROVED", "DISPATCHED"])
+        )
+        totals: dict[int, int] = {}
+        for row in rows:
+            pid = int(row["product_id"])
+            totals[pid] = totals.get(pid, 0) + int(row["requested_quantity"])
+        return totals
 
     def load_settings(self, branch_id: int) -> dict[str, Any]:
         branch_rows = self._rows(
@@ -124,6 +149,8 @@ class SupabaseRestockRepository:
                 "branch_id": state["branch_id"],
                 "signal_type": item["trigger_reason"],
                 "on_hand": item["on_hand"],
+                "demand_level": item.get("demand_level"),
+                "batches": item.get("expiring_batches", []),
                 "evidence_ref": f"{state['run_id']}:{item['product_id']}",
             }
             for item in state["candidates"]
@@ -142,7 +169,12 @@ class SupabaseRestockRepository:
         )
         if not signals:
             return
-        key = f"restocking:{state['run_id']}:H1"
+        retry = int(state.get("retry_count", 0))
+        key = (
+            f"restocking:{state['run_id']}:H1"
+            if retry == 0
+            else f"restocking:{state['run_id']}:H1:retry{retry}"
+        )
         self.client.table("outbox_messages").upsert(
             {
                 "idempotency_key": key,

@@ -111,6 +111,8 @@ def restock_signal_message(run_state: dict[str, Any]) -> dict[str, Any]:
     signals = [
         {"product_id": item["product_id"], "sku": item["sku"], "branch_id": branch_id,
          "signal_type": item["trigger_reason"], "on_hand": item["on_hand"],
+         "demand_level": item.get("demand_level"),
+         "batches": item.get("expiring_batches", []),
          "evidence_ref": f"{run_id}:{item['product_id']}"}
         for item in run_state["candidates"]
     ]
@@ -121,8 +123,10 @@ def restock_signal_message(run_state: dict[str, Any]) -> dict[str, Any]:
         for item in run_state["expiry_watch"]
         if item["product_id"] not in signaled
     )
+    retry = int(run_state.get("retry_count", 0))
+    key = f"restocking:{run_id}:H1" if retry == 0 else f"restocking:{run_id}:H1:retry{retry}"
     return {
-        "idempotency_key": f"restocking:{run_id}:H1",
+        "idempotency_key": key,
         "branch_id": branch_id,
         "channel": "EVENT_BUS",
         "recipient": "offers-and-reporting",
@@ -258,7 +262,11 @@ class ReevaluationRequest:
 
 def reevaluation_for(result: MonitorResult) -> Optional[ReevaluationRequest]:
     """XW-3: only a CONFIRMED end or sell-out triggers it (not an unconfirmed stop)."""
-    if result.action not in (MonitorAction.ENDED, MonitorAction.STOPPED_AT_CAP):
+    if result.action not in (
+        MonitorAction.ENDED,
+        MonitorAction.STOPPED_AT_CAP,
+        MonitorAction.STOPPED_OUT_OF_STOCK,
+    ):
         return None
     offer = result.offer
     return ReevaluationRequest(

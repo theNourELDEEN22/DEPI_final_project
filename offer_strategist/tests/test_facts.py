@@ -46,7 +46,7 @@ def facts_for(request, deps):
     "info, expected",
     [
         (PriceInfo(price=Decimal("100"), cost=Decimal("60")), Decimal("33.33")),  # margin binds
-        (PriceInfo(price=Decimal("40"), cost=Decimal("10")), Decimal("50.00")),   # policy max binds
+        (PriceInfo(price=Decimal("40"), cost=Decimal("10")), Decimal("40.00")),   # 40% policy max binds (D-04)
         (PriceInfo(price=Decimal("100"), cost=Decimal("50"), floor_price=Decimal("80")), Decimal("20.00")),  # floor binds
         (PriceInfo(price=Decimal("100"), cost=Decimal("95")), Decimal("0.00")),  # no room at all
     ],
@@ -91,12 +91,20 @@ def test_buy2get1_allowed_only_when_two_thirds_price_keeps_the_margin():
 
 
 def test_bundle_price_range():
+    # With 40% max discount (D-04), 140 * (1 - 0.40) = 84.00 > 77.78 (margin floor)
     low, high = bundle_price_range(
         PriceInfo(price=Decimal("100"), cost=Decimal("60")),
         PriceInfo(price=Decimal("40"), cost=Decimal("10")),
         GuardrailConfig(),
     )
-    assert (low, high) == (Decimal("77.78"), Decimal("140"))  # 70 / 0.9 rounded up
+    assert (low, high) == (Decimal("84.00"), Decimal("140"))
+    # With 50% max discount, margin floor 70 / 0.9 = 77.78 binds
+    low_50, _ = bundle_price_range(
+        PriceInfo(price=Decimal("100"), cost=Decimal("60")),
+        PriceInfo(price=Decimal("40"), cost=Decimal("10")),
+        GuardrailConfig(max_discount_percent=Decimal("50")),
+    )
+    assert low_50 == Decimal("77.78")
 
 
 # --- gathering ------------------------------------------------------------------------------

@@ -49,4 +49,4 @@ Rules inside the contracts:
 
 `crossflow/handoffs.py::restock_signal_message` copies Restocking's H1 format so the contracts can be tested without Supabase. If you change `publish_stock_signals`, change it too; `test_contracts.py` will show the effect.
 
-**Reviewed:** M2 ☐ M3 ☐ M4 ☐
+**Reviewed:** M2 ☑ M3 ☑ M4 ☑ (G-1, G-2, G-3, G-6 resolved)

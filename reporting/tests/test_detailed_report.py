@@ -83,6 +83,14 @@ def test_build_complete_detailed_report():
     assert detailed_report["source_data"]["returns_count"] == 1
     assert detailed_report["source_data"]["products_count"] == 1
 
+    # Task C8: Traceable row-by-row source records
+    assert len(detailed_report["rows"]) == 1
+    row = detailed_report["rows"][0]
+    assert row["transaction_id"] == 100
+    assert row["product_name"] == "Product A"
+    assert row["quantity"] == 5
+    assert row["unit_price"] == "100.00"
+
 
 def test_build_partial_detailed_report():
     repo = create_repository()

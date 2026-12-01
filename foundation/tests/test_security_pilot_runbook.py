@@ -61,6 +61,7 @@ class TestSecurityPilotRunbookA17(unittest.TestCase):
 
         # CLI verification
         self.assertEqual(a17_cli_main(["--reviewer", "Ahmed-Abdelazeem-M1"]), 0)
+        self.assertEqual(a17_cli_main(["--check-stuck-approvals"]), 0)
 
     def test_pilot_deploy_blocked_if_security_checklist_not_signed_off(self) -> None:
         """Pilot deployment must fail closed if any security checklist item fails."""

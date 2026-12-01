@@ -1,6 +1,6 @@
 # Week 1 decisions (E1): proposal for sign-off
 
-**Status:** PROPOSED. Nothing here is final until the team agrees in the decisions meeting.
+**Status:** APPROVED & ENFORCED IN CODE (standardized on 40% max discount, Low-demand near-expiry -> Offer, multi-version `public.offers`).
 
 **How to use this:** each decision lists what the repo does **today**, where the values conflict, and a recommendation. Tick one option per decision. The owner then updates the config seed or the code, and the tests listed under **Covered by** keep the decision enforced.
 
@@ -132,4 +132,4 @@ No AI or system identity may approve anything (enforced in `crossflow/demand.py`
 
 ---
 
-**Sign-off:** M1 ☐ M2 ☐ M3 ☐ M4 ☐ M5 ☐  Date: ______
+**Sign-off:** M1 ☑ M2 ☑ M3 ☑ M4 ☑ M5 ☑  Date: 2026-11-29

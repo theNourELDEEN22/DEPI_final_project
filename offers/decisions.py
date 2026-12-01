@@ -82,6 +82,9 @@ def decide(
     reason: str | None,
     store: DecisionStore,
     now: datetime | None = None,
+    *,
+    auth_middleware=None,
+    auth_token: str | None = None,
 ) -> tuple[Offer, DecisionRecord]:
     """Record a Sales Team decision. Returns the updated offer and the stored record."""
     now = now or datetime.now(timezone.utc)
@@ -97,6 +100,23 @@ def decide(
         raise DecisionError("actor is required")
     if decision != Decision.APPROVE and reason is None:
         raise DecisionError(f"a reason is required to {decision.value.replace('_', ' ')}")
+
+    # Story 4 AC 4: Enforce authenticated Sales Team / Branch Manager authorization & branch isolation
+    if auth_middleware is not None:
+        perm_map = {
+            Decision.APPROVE: "offer:approve",
+            Decision.REJECT: "offer:reject",
+            Decision.REQUEST_CHANGES: "offer:request_changes",
+        }
+        try:
+            branch_int = int(offer.branch_id)
+        except ValueError as exc:
+            raise DecisionError(f"branch_id {offer.branch_id!r} must be numeric for RBAC verification") from exc
+        try:
+            principal = auth_middleware.authenticate(actor, auth_token=auth_token)
+            auth_middleware.authorize(principal, perm_map[decision], target_branch_id=branch_int)
+        except Exception as exc:
+            raise DecisionError(f"unauthorized decision by {actor!r}: {exc}") from exc
 
     if offer.status != OfferStatus.PENDING_APPROVAL:
         raise DecisionError(f"only a pending offer can be decided, offer is {offer.status.value}")

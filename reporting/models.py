@@ -36,8 +36,10 @@ class BranchKPIs(BaseModel):
     branch_id: int
     gross_sales: Optional[Decimal] = None
     discounts: Optional[Decimal] = None
+    refunds: Optional[Decimal] = None
     net_revenue: Optional[Decimal] = None
     units: Optional[int] = Field(default=None, ge=0)
+    net_units: Optional[int] = None
     transactions: Optional[int] = Field(default=None, ge=0)
     cogs: Optional[Decimal] = None
     gross_profit: Optional[Decimal] = None
@@ -59,6 +61,7 @@ class OfferReportSummary(BaseModel):
     redemptions: int = Field(ge=0)
     returns: int = Field(ge=0)
     discount_amount: Decimal = Field(ge=0)
+    receipts: int = Field(default=0, ge=0)
 
 
 class ReportDataStatus(BaseModel):
@@ -131,3 +134,9 @@ class BranchReportData(BaseModel):
     data_status: ReportDataStatus
 
     kpis: Optional[BranchKPIs] = None
+    snapshot_ref: str = "live"
+    query_version: str = "v1"
+    run_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    report_type: Optional[Literal["DAILY", "MONTHLY"]] = None
+    restock_section: Optional[dict[str, Any]] = None

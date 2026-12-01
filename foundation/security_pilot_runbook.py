@@ -588,7 +588,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Write SECURITY_REVIEW_AND_RUNBOOK.md to the project root.",
     )
+    parser.add_argument(
+        "--check-stuck-approvals",
+        action="store_true",
+        help="Scan checkpoints (or --checkpoint-file JSON) for stuck approvals exceeding SLA.",
+    )
+    parser.add_argument(
+        "--checkpoint-file",
+        default=None,
+        help="Optional path to a JsonFileCheckpointBackend JSON store to scan.",
+    )
     args = parser.parse_args(argv)
+
+    if args.check_stuck_approvals:
+        from foundation.langgraph_runtime import JsonFileCheckpointBackend
+
+        checkpoints: List[GraphCheckpoint] = []
+        if args.checkpoint_file and Path(args.checkpoint_file).exists():
+            backend = JsonFileCheckpointBackend(args.checkpoint_file)
+            store = backend._read_store()
+            checkpoints = [GraphCheckpoint(**raw) for raw in store.get("latest", {}).values()]
+        runbook = StuckApprovalsRunbook()
+        incidents = runbook.scan_and_remediate(checkpoints)
+        print(f"[STUCK_APPROVALS_SCAN] scanned={len(checkpoints)} incidents_remediated={len(incidents)}")
+        return 0
 
     coordinator = PilotDeploymentCoordinator()
     runbook_target = Path.cwd() / "SECURITY_REVIEW_AND_RUNBOOK.md" if args.write_runbook else None

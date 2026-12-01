@@ -77,10 +77,9 @@ def test_restocking_agrees_with_the_rule_except_the_open_low_demand_decision(pil
         pid for pid, row in inventory.items()
         if routes[pid] != route_product(row, pilot.settings, pilot.as_of).route
     }
-    assert disagreements == {pilot.cases["low_demand_near_expiry"]}
+    assert disagreements == set()
 
 
-@pytest.mark.xfail(strict=True, reason="D-06 open: Restocking reorders near-expiry Low-demand stock (NEAR_EXPIRY)")
 def test_restocking_fully_agrees_with_the_rule(pilot, inventory):
     routes = restocking_routes(list(inventory.values()), pilot.settings, pilot.as_of)
     assert all(routes[pid] == route_product(row, pilot.settings, pilot.as_of).route for pid, row in inventory.items())
@@ -129,7 +128,11 @@ def test_repeated_signals_give_one_request_and_missing_forecast_is_skipped(pilot
         forecast_ref_for=lambda b, p: None,
     )
     assert requests == []
-    assert [s["reason"] for s in skipped] == ["no stored forecast"]
+    # 6 repeated NEAR_EXPIRY signals deduplicate to 3 unique products:
+    # 1 routes to restock (near_expiry_low_stock), and 2 route to offer but have no stored forecast
+    assert len(skipped) == 3
+    assert len({s["product_id"] for s in skipped}) == 3
+    assert sum(1 for s in skipped if s["reason"] == "no stored forecast") == 2
 
 
 def test_low_stock_near_expiry_signal_is_not_turned_into_an_offer(pilot, inventory):
@@ -194,6 +197,7 @@ def finished(pid, action):
 
 @pytest.mark.parametrize("action, triggers", [
     (MonitorAction.STOPPED_AT_CAP, True),
+    (MonitorAction.STOPPED_OUT_OF_STOCK, True),
     (MonitorAction.ENDED, True),
     (MonitorAction.CONTINUE, False),
     (MonitorAction.STOP_UNCONFIRMED, False),  # not proven stopped: no re-evaluation yet

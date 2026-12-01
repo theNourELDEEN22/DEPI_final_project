@@ -257,7 +257,11 @@ def run_full_scenario(
     snap = monitor.snapshot
     result.say(clock(), f"Monitoring: {monitor.action.value}"
                         + (f", {snap.redemptions}/{snap.quantity_cap} redeemed (overshoot {snap.overshoot})" if snap else ""))
-    if monitor.action not in (MonitorAction.STOPPED_AT_CAP, MonitorAction.ENDED):
+    if monitor.action not in (
+        MonitorAction.STOPPED_AT_CAP,
+        MonitorAction.STOPPED_OUT_OF_STOCK,
+        MonitorAction.ENDED,
+    ):
         return result
 
     # 8. XW-3: the end / sell-out triggers a re-evaluation of the product.
